@@ -1,11 +1,8 @@
 import { PubSub, Message } from "@google-cloud/pubsub";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import { cleanRecipe as forwardToCleanService } from "../05_frameworks/cleanRecipe/client";
 import { ocrJobRepository } from "../03_adapters/repositories/OcrJobRepository";
 import type { OcrJobMessage } from "../05_frameworks/pubsub/client";
-
-const execFileAsync = promisify(execFile);
+import { parseOcrRecipe, recognizeImages } from "../utils/ocr";
 
 const projectId = process.env.GCP_PROJECT_ID || "souschef4me";
 const subscriptionName = process.env.OCR_JOBS_SUBSCRIPTION || "ocr-worker-sub";
@@ -15,29 +12,10 @@ const subscriptionName = process.env.OCR_JOBS_SUBSCRIPTION || "ocr-worker-sub";
 let pubsub: PubSub | null = null;
 let subscription: ReturnType<PubSub["subscription"]> | null = null;
 
-// Tesseract OCR execution
-async function runTesseract(filePath: string): Promise<string> {
-  try {
-    const { stdout } = await execFileAsync(
-      "tesseract",
-      [filePath, "stdout", "-l", "eng"],
-      { maxBuffer: 10 * 1024 * 1024 }
-    );
-    return (stdout || "").toString();
-  } catch (err: any) {
-    if (err && err.code === "ENOENT") {
-      throw new Error(
-        "Tesseract binary not found (install tesseract-ocr in the container)"
-      );
-    }
-    throw err;
-  }
-}
-
 // Process a single OCR job
-async function processOcrJob(jobData: OcrJobMessage): Promise<void> {
+export async function processOcrJob(jobData: OcrJobMessage): Promise<void> {
   const startTime = Date.now();
-  const { jobId, filePaths, ocrText } = jobData;
+  const { jobId, filePaths } = jobData;
 
   console.log(
     JSON.stringify({
@@ -52,36 +30,8 @@ async function processOcrJob(jobData: OcrJobMessage): Promise<void> {
     // Update job status to processing
     await ocrJobRepository.update(jobId, { status: "processing" });
 
-    // Run OCR on all uploaded files
-    const ocrTexts: string[] = [];
-    for (const filePath of filePaths) {
-      try {
-        const text = await runTesseract(filePath);
-        ocrTexts.push(text || "");
-      } catch (ocrErr) {
-        console.error(`Tesseract OCR failed for ${filePath}:`, ocrErr);
-        ocrTexts.push("");
-      }
-    }
-
-    const combinedText = ocrTexts.join("\n\n").trim();
-    const lines = combinedText
-      .split(/\r?\n/)
-      .map((l: string) => l.trim())
-      .filter((l: string) => l.length > 0);
-
-    const instructions =
-      lines.length > 0
-        ? lines.map((l: string, i: number) => ({ number: i + 1, text: l }))
-        : [{ number: 1, text: combinedText }];
-
-    const parsed = {
-      name: undefined,
-      cuisine: undefined,
-      ingredients: { "from-ocr": [] },
-      instructions,
-      notes: ["Imported via async OCR worker"],
-    } as any;
+    const combinedText = await recognizeImages(filePaths);
+    const parsed = parseOcrRecipe(combinedText, "Imported via async OCR worker");
 
     // Forward to clean-recipe-service
     let cleaned: any = parsed;
@@ -100,7 +50,7 @@ async function processOcrJob(jobData: OcrJobMessage): Promise<void> {
     // Update job with completed status and result
     await ocrJobRepository.update(jobId, {
       status: "completed",
-      ocrText: combinedText || ocrText || undefined,
+      ocrText: combinedText,
       result: cleaned,
       processingTimeMs,
     });

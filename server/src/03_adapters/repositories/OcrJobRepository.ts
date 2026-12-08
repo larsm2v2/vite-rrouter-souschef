@@ -107,7 +107,7 @@ export class OcrJobRepository {
     values.push(jobId);
     const query = `
       UPDATE ocr_jobs 
-      SET ${updates.join(", ")}
+      SET ${updates.join(", ")}, updated_at = NOW()
       WHERE job_id = $${paramIndex}
       RETURNING *
     `;

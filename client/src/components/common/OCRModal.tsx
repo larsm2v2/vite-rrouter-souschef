@@ -366,12 +366,10 @@ export default function OCRModal({ isOpen, onClose }: Props) {
         return;
       }
 
-      // If server returned no parsed recipe, fall back to import-as-instructions
       showToast(
-        "Server was unable to parse structured recipe data. The text will be imported as raw instructions instead.",
-        "info",
+        "Server was unable to parse structured recipe data. Your text is still available to edit or import as raw instructions.",
+        "error",
       );
-      onImportText();
     } catch (err: unknown) {
       console.error("Text parsing failed");
       const msg =
@@ -384,10 +382,9 @@ export default function OCRModal({ isOpen, onClose }: Props) {
         (err as { message?: string })?.message ||
         "Unknown error";
       showToast(
-        `Parsing failed: ${msg}. Importing as raw instructions instead.`,
+        `Parsing failed: ${msg}. Your text is still available to edit or import as raw instructions.`,
         "error",
       );
-      onImportText();
     } finally {
       setLoading(false);
     }
@@ -614,7 +611,7 @@ export default function OCRModal({ isOpen, onClose }: Props) {
                   onClick={onUpload}
                   disabled={loading || selectedFiles.length === 0}
                 >
-                  {loading ? "Processing with AI..." : "Upload & Parse with AI"}
+                  {loading ? "Processing image..." : "Upload & Parse"}
                 </button>
                 <small>Max file size: 20 MB per image</small>
               </div>

@@ -3,8 +3,6 @@ import { Router } from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import { randomUUID } from "crypto";
 // Import the clean-recipe-service client wrapper — it will POST to the
 // microservice when `CLEAN_RECIPE_SERVICE_URL` is configured, otherwise
@@ -12,25 +10,23 @@ import { randomUUID } from "crypto";
 import { cleanRecipe as forwardToCleanService } from "../05_frameworks/cleanRecipe/client";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { ocrParsePrompt } from "../utils/prompts";
-import { parseRecipeText } from "../utils/parseRecipeText";
 import { normalizeIngredients } from "../utils/normalizeIngredients";
+import { OcrError, parseOcrRecipe, recognizeImages } from "../utils/ocr";
+import { asyncOcrConfig, asyncOcrEnabled, deleteOcrImages, enqueueOcrJob, uploadOcrImages } from "../utils/asyncOcr";
 
 const apiKey = process.env.API_KEY || process.env.GEMINI_API_KEY;
 const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null;
 import { ocrLimiter } from "../05_frameworks/myexpress/gateway";
 import { authenticateJWT } from "../05_frameworks/myexpress/jwtAuth";
-import {
-  publishOcrJob,
-  isPubSubAvailable,
-} from "../05_frameworks/pubsub/client";
 import { ocrJobRepository } from "../03_adapters/repositories/OcrJobRepository";
-
-const execFileAsync = promisify(execFile);
 
 const router = Router();
 
 // Apply OCR rate limiter to all OCR routes
-router.use(ocrLimiter);
+router.use((req, res, next) => {
+  if (req.method === "GET" && /^\/ocr\/status\/[^/]+$/.test(req.path)) return next();
+  return ocrLimiter(req, res, next);
+});
 
 // Every OCR route handles user content, so require a valid access token
 // (defense in depth: the router is also mounted behind /api auth).
@@ -58,19 +54,6 @@ function resolveUserFile(userId: number, rawName: string): string | null {
   const resolved = path.resolve(OCR_DIR, name);
   return resolved.startsWith(OCR_DIR + path.sep) ? resolved : null;
 }
-
-// Check if async processing is enabled
-let asyncProcessingEnabled = false;
-(async () => {
-  asyncProcessingEnabled = await isPubSubAvailable();
-  if (asyncProcessingEnabled) {
-    console.log("OCR async processing enabled (Pub/Sub available)");
-  } else {
-    console.log(
-      "OCR async processing disabled (Pub/Sub unavailable, using sync mode)",
-    );
-  }
-})();
 
 const upload = multer({
   dest: path.join(process.cwd(), "data/ocr_tmp"),
@@ -113,6 +96,44 @@ async function handleOcrUpload(req: any, res: any) {
       return res.status(400).json({ message: "No files uploaded" });
     }
 
+    if (asyncOcrEnabled()) {
+      let keys: string[] = [];
+      let jobCreated = false;
+      try {
+        asyncOcrConfig();
+        const userId = req.user?.id;
+        if (!Number.isSafeInteger(userId) || userId <= 0) {
+          return res.status(401).json({ message: "Invalid user" });
+        }
+        const jobId = randomUUID();
+        keys = await uploadOcrImages(jobId, files.map((file) => file.path));
+        await ocrJobRepository.create({ jobId, userId, filePaths: keys });
+        jobCreated = true;
+        await enqueueOcrJob(jobId);
+        return res.status(202).json({ jobId, status: "pending" });
+      } catch (error) {
+        console.error("Async OCR submission failed:", error);
+        // A task creation error may be ambiguous: do not delete inputs while a
+        // potentially accepted task could be processing them.
+        if (!jobCreated && keys.length) {
+          try {
+            await deleteOcrImages(keys);
+          } catch (cleanupError) {
+            console.error("Failed to clean up temporary OCR uploads:", cleanupError);
+          }
+        }
+        return res.status(503).json({ message: "Could not submit OCR job. Please try again." });
+      } finally {
+        for (const file of files) {
+          try {
+            await fs.promises.unlink(file.path);
+          } catch (error) {
+            console.error("Failed to remove local OCR upload:", error);
+          }
+        }
+      }
+    }
+
     const destDir = OCR_DIR;
     fs.mkdirSync(destDir, { recursive: true });
     const ownerId = (req as any).user?.id;
@@ -132,6 +153,7 @@ async function handleOcrUpload(req: any, res: any) {
           fs.unlinkSync(file.path);
         } catch (e2) {
           console.error("Failed to persist uploaded file:", e2);
+          throw e2;
         }
       }
       stored.push({ id, originalName: file.originalname, storedAt: destPath });
@@ -139,103 +161,8 @@ async function handleOcrUpload(req: any, res: any) {
 
     const filePaths = stored.map((s) => s.storedAt);
 
-    // If async processing is enabled, create job and publish to Pub/Sub
-    if (asyncProcessingEnabled) {
-      try {
-        const jobId = randomUUID();
-        const userId = (req as any).user?.id; // Assuming auth middleware sets req.user
-
-        // Create job in database
-        await ocrJobRepository.create({
-          jobId,
-          userId,
-          filePaths,
-          ocrText: ocrText || null,
-        });
-
-        // Publish to Pub/Sub
-        await publishOcrJob({
-          jobId,
-          userId,
-          filePaths,
-          ocrText: ocrText || undefined,
-        });
-
-        console.log(
-          JSON.stringify({
-            type: "ocr-job-created",
-            jobId,
-            userId,
-            fileCount: filePaths.length,
-            timestamp: new Date().toISOString(),
-          }),
-        );
-
-        return res.json({
-          jobId,
-          status: "pending",
-          statusUrl: `/api/ocr/status/${jobId}`,
-          message: "OCR job submitted for processing",
-        });
-      } catch (pubsubError) {
-        console.error(
-          "Async OCR job creation failed, falling back to sync:",
-          pubsubError,
-        );
-        // Fall through to synchronous processing
-      }
-    }
-
-    // Synchronous processing fallback (original behavior)
-    // Run native tesseract binary on stored files and collect output
-    const ocrTexts: string[] = [];
-    async function runTesseract(filePath: string) {
-      try {
-        const { stdout } = await execFileAsync(
-          "tesseract",
-          [filePath, "stdout", "-l", "eng"],
-          { maxBuffer: 10 * 1024 * 1024 },
-        );
-        return (stdout || "").toString();
-      } catch (err: any) {
-        // If the binary isn't found, surface a helpful error
-        if (err && err.code === "ENOENT") {
-          throw new Error(
-            "Tesseract binary not found (install tesseract-ocr in the container)",
-          );
-        }
-        throw err;
-      }
-    }
-
-    for (const s of stored) {
-      try {
-        const text = await runTesseract(s.storedAt);
-        ocrTexts.push(text || "");
-      } catch (ocrErr) {
-        console.error("Tesseract OCR failed for", s.storedAt, ocrErr);
-        ocrTexts.push("");
-      }
-    }
-
-    const combinedText = ocrTexts.join("\n\n").trim();
-    const lines = combinedText
-      .split(/\r?\n/)
-      .map((l: string) => l.trim())
-      .filter((l: string) => l.length > 0);
-
-    const instructions =
-      lines.length > 0
-        ? lines.map((l: string, i: number) => ({ number: i + 1, text: l }))
-        : [{ number: 1, text: combinedText }];
-
-    const parsed = {
-      name: undefined,
-      cuisine: undefined,
-      ingredients: { "from-ocr": [] },
-      instructions,
-      notes: ["Imported via server OCR"],
-    } as any;
+    const combinedText = await recognizeImages(filePaths);
+    const parsed = parseOcrRecipe(combinedText, "Imported via server OCR");
 
     // Optionally forward parsed recipe to the clean-recipe-service. The
     // wrapper will fall back to a local cleaner if the microservice URL
@@ -259,12 +186,17 @@ async function handleOcrUpload(req: any, res: any) {
     res.json({
       parsed: cleaned,
       rawParsed: parsed,
-      text: combinedText || ocrText,
+      text: combinedText,
       meta: { files: stored },
       imageUrls, // Include image URLs for frontend to save with recipe
     });
   } catch (err) {
     console.error("OCR upload handler error:", err);
+    if (err instanceof OcrError) {
+      return res.status(err.code === "NO_TEXT" ? 422 : 503).json({
+        message: err.message,
+      });
+    }
     res.status(500).json({ message: "OCR upload failed" });
   }
 }
@@ -301,14 +233,7 @@ router.post("/ocr/parse", async (req, res) => {
     // Use AI to parse the recipe text
     // Deterministic parse used unless AI parsing succeeds below, so pasted
     // text still becomes a structured recipe when Gemini is unavailable.
-    let parsed: any = {
-      cuisine: undefined,
-      ...parseRecipeText(ocrText),
-    };
-    parsed.notes = [...parsed.notes, "Parsed via /ocr/parse"];
-    if (parsed.instructions.length === 0) {
-      parsed.instructions = [{ number: 1, text: ocrText }];
-    }
+    let parsed: any = parseOcrRecipe(ocrText, "Parsed via /ocr/parse");
 
     if (genAI) {
       try {
@@ -439,20 +364,7 @@ router.delete("/ocr/:id", async (req, res) => {
 
 // GET /api/ocr/health - check async processing status
 router.get("/ocr/health", async (req, res) => {
-  try {
-    const pubsubAvailable = await isPubSubAvailable();
-    res.json({
-      asyncProcessingEnabled,
-      pubsubCheckResult: pubsubAvailable,
-      gcpProjectId: process.env.GCP_PROJECT_ID || null,
-      ocrJobsTopic: process.env.OCR_JOBS_TOPIC || "ocr-jobs",
-    });
-  } catch (err) {
-    res.status(500).json({
-      asyncProcessingEnabled,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  res.json({ asyncProcessingEnabled: asyncOcrEnabled() });
 });
 
 // GET /api/ocr/status/:jobId - check status of async OCR job
@@ -463,7 +375,7 @@ router.get("/ocr/status/:jobId", async (req, res) => {
     const job = await ocrJobRepository.findByJobId(jobId);
 
     // Treat other users' jobs as nonexistent so job ids can't be probed.
-    if (!job || (job.userId != null && job.userId !== (req as any).user.id)) {
+    if (!job || job.userId == null || job.userId !== req.user?.id) {
       return res.status(404).json({ message: "Job not found" });
     }
 

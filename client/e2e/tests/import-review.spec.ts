@@ -176,7 +176,7 @@ test.describe("Import review: original vs parsed", () => {
     });
     await expect(page.getByAltText("Preview of soup.png")).toBeVisible();
 
-    await page.getByRole("button", { name: "Upload & Parse with AI" }).click();
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
     await expect(
       page.getByRole("heading", { name: "Confirm parsed recipe" }),
     ).toBeVisible();
@@ -198,7 +198,7 @@ test.describe("Import review: original vs parsed", () => {
       mimeType: "image/png",
       buffer: PNG,
     });
-    await page.getByRole("button", { name: "Upload & Parse with AI" }).click();
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
     if (isMobile) await page.getByRole("tab", { name: "Original" }).click();
 
     const zoom = page.getByRole("button", { name: "Zoom soup.png" });
@@ -206,6 +206,44 @@ test.describe("Import review: original vs parsed", () => {
     await expect(
       page.getByRole("button", { name: "Fit soup.png" }),
     ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("OCR failures show an error instead of an empty recipe", async ({ page }) => {
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "Could not read image 1." }),
+      }),
+    );
+    await page.goto("/sous-chef");
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect(page.getByText(/Upload failed: Could not read image 1/)).toBeVisible();
+    await expect(page.getByLabel("OCR text editor")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Confirm parsed recipe" })).toHaveCount(0);
+  });
+
+  test("a text parsing failure keeps the text available for editing", async ({ page }) => {
+    await page.route("**/api/ocr/parse", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "Parser unavailable" }),
+      }),
+    );
+    await page.goto("/sous-chef");
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByRole("button", { name: "Text Editor" }).click();
+    await page.getByLabel("OCR text editor").fill(ORIGINAL_TEXT);
+    await page.getByRole("button", { name: "Parse Text on Server" }).click();
+    await expect(page.getByText(/Parsing failed: Parser unavailable/)).toBeVisible();
+    await expect(page.getByLabel("OCR text editor")).toHaveValue(ORIGINAL_TEXT);
   });
 
   test("Escape closes the modal and the next open starts fresh", async ({

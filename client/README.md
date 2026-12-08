@@ -106,6 +106,14 @@ Deploy backend support first, then Hosting, and sign in once on the Hosting site
 Development can still set `VITE_API_URL`; without it, calls use the Vite proxy.
 Playwright's local server sets it to the tested origin for first-party cookies.
 
+### Image recipe imports
+
+The API runs native Tesseract with English language data, then parses the
+recognized text into recipe fields for review. Each uploaded image must
+contain readable text; if one fails, the import reports the failing image
+instead of saving a partial recipe. Text editor failures leave the text in
+place for correction or explicit raw import.
+
 ### Development bypass for authentication (optional)
 
 If you are seeing PKCE/sessionStorage persistence issues in development, you can enable a safe development-only bypass that simulates a logged-in user without going through Google OAuth.
