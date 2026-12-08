@@ -69,7 +69,9 @@ first, rerun its workflow after Cloud Build succeeds. After the change, sign
 in once on the Hosting origin: a cookie on the Cloud Run domain cannot be
 transferred to the Hosting domain. Verify refresh requests use the site's
 origin and include `__session`. This does not require changing Google redirect
-URIs or granting the Hosting deployer Cloud Run administration rights.
+URIs or granting the Hosting deployer Cloud Run administration rights. It does
+require **Cloud Run Viewer** (`roles/run.viewer`) on `souschef-api`: Hosting
+checks `run.services.get` when finalizing a version with Cloud Run rewrites.
 
 The rest of this document is the manual reference for each step. Replace `<PROJECT_ID>`, `<FIREBASE_PROJECT>` and `<API_URL>` with your values in the commands below.
 
@@ -150,7 +152,9 @@ The normal path is the GitHub Actions workflow `.github/workflows/firebase-deplo
 1. In [Google Cloud Service Accounts](https://console.cloud.google.com/iam-admin/serviceaccounts?project=souschef4me),
    create `souschef-hosting-deployer` in project `souschef4me`.
 2. Grant it **Firebase Hosting Admin** (`roles/firebasehosting.admin`) on this
-   project, not Owner or Editor. It does not need Cloud Run permissions.
+   project, not Owner or Editor. Also grant **Cloud Run Viewer**
+   (`roles/run.viewer`) on the `souschef-api` service only, so Hosting can
+   validate its rewrites. This read-only role does not permit backend deployment.
 3. Open the account, then **Keys > Add key > Create new key > JSON**. Treat the
    downloaded file like a password; keep it outside this repository.
 4. In [repository Actions secrets](https://github.com/larsm2v2/vite-rrouter-souschef/settings/secrets/actions),
@@ -173,6 +177,18 @@ If deployment fails with "Failed to get Firebase project", open the workflow's
 using the same credentials and reports Google's HTTP status, error message, and
 permission/service reason when available. It does not print credentials, tokens,
 request headers, or the full error object. A failed check stops deployment.
+
+If file upload succeeds but version finalization fails with
+`403 Permission 'run.services.get' denied`, the Hosting deployer is missing the
+read-only service permission above. Do not rotate its key or change repository
+secrets. An administrator can grant the service-scoped role once:
+
+```powershell
+gcloud run services add-iam-policy-binding souschef-api --project=souschef4me --region=us-central1 --member="serviceAccount:souschef-hosting-deployer@souschef4me.iam.gserviceaccount.com" --role=roles/run.viewer
+```
+
+Then rerun the failed Firebase workflow; no code rebuild or secret replacement
+is needed specifically for this permission fix.
 
 ### Manual fallback
 

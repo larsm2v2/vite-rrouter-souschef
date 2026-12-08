@@ -2,22 +2,27 @@ import { useState } from "react";
 import {
   DndContext,
   DragOverlay,
+  KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  closestCenter,
   pointerWithin,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
+  type KeyboardCoordinateGetter,
+  type Over,
 } from "@dnd-kit/core";
 import { useToast } from "../common/Toast";
-import type { MealType } from "../../utils/mealPlanWeeks";
+import { MEAL_TYPES, type MealType } from "../../utils/mealPlanWeeks";
 import { MAX_CUSTOM_DAYS, usePlanner } from "./usePlanner";
 import PlannerGrid from "./PlannerGrid";
 import PlannerHistory from "./PlannerHistory";
 import PlannerSettingsPanel from "./PlannerSettingsPanel";
 import RecipePalette from "./RecipePalette";
-import { formatRange } from "./plannerTypes";
+import { SLOT_LABELS, formatDay, formatRange } from "./plannerTypes";
 import "./Planner.css";
 
 type View = "plan" | "history" | "settings";
@@ -26,6 +31,68 @@ const TABS: { id: View; label: string }[] = [
   { id: "history", label: "History" },
   { id: "settings", label: "Settings" },
 ];
+
+const collisionDetection: CollisionDetection = (args) =>
+  args.pointerCoordinates ? pointerWithin(args) : closestCenter(args);
+
+const isMealType = (value: unknown): value is MealType =>
+  MEAL_TYPES.some((slot) => slot === value);
+
+const describeDrop = (over: Over | null) => {
+  const data = over?.data.current;
+  return typeof data?.date === "string" && isMealType(data.slot)
+    ? `${SLOT_LABELS[data.slot]} on ${formatDay(data.date)}`
+    : null;
+};
+
+const keyboardCoordinates: KeyboardCoordinateGetter = (
+  event,
+  { context, currentCoordinates },
+) => {
+  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+  if (!keys.includes(event.code) || !context.collisionRect) return;
+  event.preventDefault();
+
+  const targets = context.droppableContainers.getEnabled().flatMap((container) => {
+    const data = container.data.current;
+    const rect = context.droppableRects.get(container.id);
+    return typeof data?.date === "string" && isMealType(data.slot) && rect
+      ? [{ id: container.id, date: data.date, slot: data.slot, rect }]
+      : [];
+  });
+  const current = targets.find((target) => target.id === context.over?.id);
+  if (!current) return;
+
+  const dates = [...new Set(targets.map((target) => target.date))].sort();
+  const slots = targets
+    .filter((target) => target.date === current.date)
+    .sort(
+      (a, b) =>
+        MEAL_TYPES.indexOf(a.slot) - MEAL_TYPES.indexOf(b.slot),
+    );
+  const dateIndex = dates.indexOf(current.date);
+  const slotIndex = slots.findIndex((target) => target.id === current.id);
+  const next =
+    event.code === "ArrowLeft" || event.code === "ArrowRight"
+      ? targets.find(
+          (target) =>
+            target.date === dates[dateIndex + (event.code === "ArrowRight" ? 1 : -1)] &&
+            target.slot === current.slot,
+        )
+      : slots[slotIndex + (event.code === "ArrowDown" ? 1 : -1)];
+  if (!next) return;
+
+  return {
+    x:
+      currentCoordinates.x +
+      next.rect.left + next.rect.width / 2 -
+      (context.collisionRect.left + context.collisionRect.width / 2),
+    y:
+      currentCoordinates.y +
+      next.rect.top + next.rect.height / 2 -
+      (context.collisionRect.top + context.collisionRect.height / 2),
+  };
+};
 
 export default function PlannerPage() {
   const planner = usePlanner();
@@ -42,6 +109,7 @@ export default function PlannerPage() {
     useSensor(TouchSensor, {
       activationConstraint: { delay: 200, tolerance: 8 },
     }),
+    useSensor(KeyboardSensor, { coordinateGetter: keyboardCoordinates }),
   );
 
   const onDragStart = (event: DragStartEvent) => {
@@ -184,8 +252,28 @@ export default function PlannerPage() {
 
           <DndContext
             sensors={sensors}
-            // Drop where the pointer is, not where the (wider) dragged card overlaps most.
-            collisionDetection={pointerWithin}
+            collisionDetection={collisionDetection}
+            accessibility={{
+              screenReaderInstructions: {
+                draggable:
+                  "Press Space to pick up a recipe or meal. Use left and right arrows to change days, and up and down arrows to change meals. Press Space to drop or Escape to cancel.",
+              },
+              announcements: {
+                onDragStart: ({ active }) =>
+                  `Picked up ${active.data.current?.name ?? "meal"}.`,
+                onDragOver: ({ over }) => {
+                  const target = describeDrop(over);
+                  return target ? `Over ${target}.` : "Not over a meal slot.";
+                },
+                onDragEnd: ({ active, over }) => {
+                  const target = describeDrop(over);
+                  return target
+                    ? `Dropped ${active.data.current?.name ?? "meal"} on ${target}.`
+                    : "Drop cancelled.";
+                },
+                onDragCancel: () => "Drag cancelled.",
+              },
+            }}
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
             onDragCancel={() => setDragLabel(null)}

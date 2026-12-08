@@ -49,6 +49,7 @@ export function usePlanner() {
   const undoable = useUndoable();
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [initialAttempt, setInitialAttempt] = useState(0);
   const [recipes, setRecipes] = useState<RecipeModel[]>([]);
   const [anchor, setAnchor] = useState(() => localToday());
   const [customRange, setCustomRange] = useState<Range | null>(null);
@@ -73,6 +74,8 @@ export function usePlanner() {
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setError(null);
     (async () => {
       try {
         const [settingsResp, recipesResp] = await Promise.all([
@@ -82,16 +85,18 @@ export function usePlanner() {
         if (cancelled) return;
         setSettings({ ...DEFAULT_SETTINGS, ...settingsResp.data });
         if (Array.isArray(recipesResp.data)) setRecipes(recipesResp.data);
+        setSettingsLoaded(true);
       } catch {
-        if (!cancelled) setError("Could not load your planner");
-      } finally {
-        if (!cancelled) setSettingsLoaded(true);
+        if (!cancelled) {
+          setError("Could not load your planner");
+          setLoading(false);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialAttempt]);
 
   const loadEntries = useCallback(async (target: Range) => {
     const id = ++requestId.current;
@@ -420,6 +425,9 @@ export function usePlanner() {
     toggleCooked,
     addToGroceryList,
     copyWeekInto,
-    reload: () => loadEntries(range),
+    reload: () =>
+      settingsLoaded
+        ? loadEntries(range)
+        : setInitialAttempt((attempt) => attempt + 1),
   };
 }

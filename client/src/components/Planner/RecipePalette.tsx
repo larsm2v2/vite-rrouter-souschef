@@ -14,6 +14,7 @@ function PaletteItem({ recipe }: { recipe: RecipeModel }) {
       className={`planner-recipe ${isDragging ? "dragging" : ""}`}
       {...attributes}
       {...listeners}
+      aria-label={`Drag ${recipe.name} to a meal slot`}
     >
       <span className="planner-recipe-name">{recipe.name}</span>
       {recipe.is_favorite && (
@@ -58,7 +59,8 @@ export default function RecipePalette({ recipes }: { recipes: RecipeModel[] }) {
         aria-label="Search recipes"
       />
       <p className="planner-hint">
-        Drag a recipe onto a day, or use the + on a slot.
+        Drag a recipe onto a day, or use the + on a slot. For keyboard dragging,
+        press Space, use the arrow keys, then press Space to drop or Escape to cancel.
       </p>
       {visible.length === 0 ? (
         <p className="planner-empty">No recipes found.</p>

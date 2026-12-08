@@ -362,6 +362,85 @@ test.describe("meal planner", () => {
       .toMatchObject({ recipeId: 8, mealType: "breakfast" });
   });
 
+  test("moves a planned meal with the keyboard and can cancel a drag", async ({
+    page,
+  }) => {
+    const api = await installPlannerApi(page);
+    await openPlanner(page);
+    const source = slot(page, /Thu, Nov 19/, "dinner");
+    const destination = slot(page, /Fri, Nov 20/, "lunch");
+    await source.getByRole("button", { name: /Add a recipe/ }).click();
+    await source.getByLabel(/Recipe for Dinner/).selectOption({ label: "Structured Soup" });
+    const handle = source.getByRole("button", { name: /Drag Structured Soup/ });
+    await expect(source.getByRole("checkbox")).toBeEnabled();
+
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await expect(handle).toHaveAttribute("aria-pressed", "true");
+    await expect(source).toHaveClass(/\bover\b/);
+    await page.keyboard.press("ArrowRight");
+    await expect(slot(page, /Fri, Nov 20/, "dinner")).toHaveClass(/\bover\b/);
+    await page.keyboard.press("ArrowUp");
+    await expect(destination).toHaveClass(/\bover\b/);
+    await page.keyboard.press("Escape");
+    await expect(source.getByText("Structured Soup")).toBeVisible();
+    expect(api.calls.filter((call) => call.method === "PATCH")).toHaveLength(0);
+
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await expect(source).toHaveClass(/\bover\b/);
+    await page.keyboard.press("ArrowRight");
+    await expect(slot(page, /Fri, Nov 20/, "dinner")).toHaveClass(/\bover\b/);
+    await page.keyboard.press("ArrowUp");
+    await expect(destination).toHaveClass(/\bover\b/);
+    await page.keyboard.press("Space");
+    await expect(destination.getByText("Structured Soup")).toBeVisible();
+    await expect.poll(() => api.calls.at(-1)).toMatchObject({
+      method: "PATCH",
+      body: { plannedDate: "2026-11-20", mealType: "lunch" },
+    });
+  });
+
+  test("adds a recipe using keyboard drag", async ({ page }) => {
+    const api = await installPlannerApi(page);
+    await openPlanner(page);
+    const recipe = page.getByRole("button", {
+      name: "Drag Imported Soup to a meal slot",
+    });
+    await recipe.focus();
+    await page.keyboard.press("Space");
+    const target = page.locator(".planner-slot.over");
+    await expect(target).toHaveCount(1);
+    const mealType = await target.getAttribute("data-slot");
+    await page.keyboard.press("Space");
+    await expect(page.locator(".planner-slot").getByText("Imported Soup")).toBeVisible();
+    await expect.poll(() => api.calls.at(-1)).toMatchObject({
+      method: "POST",
+      body: { recipeId: 7, mealType },
+    });
+  });
+
+  test("retries planner settings and recipes when initial loading fails", async ({
+    page,
+  }) => {
+    await installPlannerApi(page);
+    let failSettings = true;
+    await page.route("**/api/planner/settings", async (route) => {
+      if (failSettings) {
+        await route.fulfill({ status: 503, body: "Unavailable" });
+      } else {
+        await route.fallback();
+      }
+    });
+    await page.goto("/planner");
+    await expect(page.getByRole("alert")).toContainText("Could not load your planner");
+    failSettings = false;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.locator(".planner-main")).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator(".planner-recipe").first()).toBeVisible();
+  });
+
   test("navigates weeks, custom ranges and the week start day", async ({
     page,
   }) => {
