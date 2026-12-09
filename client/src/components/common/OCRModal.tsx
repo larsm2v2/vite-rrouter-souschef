@@ -18,6 +18,14 @@ interface OCRResponse {
   parsed?: ParsedRecipe;
   imageUrls?: string[];
   text?: string;
+  jobId?: string;
+}
+
+interface OCRJobResponse {
+  status: "pending" | "processing" | "completed" | "failed";
+  result?: ParsedRecipe;
+  ocrText?: string;
+  error?: string;
 }
 
 interface SelectedFile {
@@ -47,6 +55,23 @@ interface ImportDraft {
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DRAFT_SAVE_DELAY_MS = 500;
+const OCR_POLL_INTERVAL_MS = 15000;
+const OCR_POLL_TIMEOUT_MS = 120000;
+
+function waitForPoll(signal: AbortSignal, delay: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, delay);
+    const cancel = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("OCR polling cancelled", "AbortError"));
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+}
 
 function timeAgo(timestamp: number): string {
   const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
@@ -66,6 +91,7 @@ export default function OCRModal({ isOpen, onClose }: Props) {
   const [recipeUrl, setRecipeUrl] = useState("");
   const [urlImportError, setUrlImportError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const uploadController = useRef<AbortController | null>(null);
   const [parsedResult, setParsedResult] = useState<ParsedRecipe | null>(null);
   const [previewMode, setPreviewMode] = useState<"json" | "pretty">("pretty");
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
@@ -133,10 +159,17 @@ export default function OCRModal({ isOpen, onClose }: Props) {
   }, [selectedFiles]);
   useEffect(
     () => () => {
+      uploadController.current?.abort();
       selectedFilesRef.current.forEach((item) => URL.revokeObjectURL(item.url));
     },
     [],
   );
+  useEffect(() => {
+    if (!isOpen) {
+      uploadController.current?.abort();
+      setLoading(false);
+    }
+  }, [isOpen]);
 
   // Lock page scroll and close on Escape while the modal is open.
   useEffect(() => {
@@ -174,6 +207,8 @@ export default function OCRModal({ isOpen, onClose }: Props) {
   };
 
   const closeModal = (keepDraft: boolean) => {
+    uploadController.current?.abort();
+    setLoading(false);
     if (keepDraft && draftSnapshot) {
       setDraft(draftSnapshot);
       showToast("Draft saved. Reopen Create Recipe to resume.", "info", {
@@ -255,6 +290,8 @@ export default function OCRModal({ isOpen, onClose }: Props) {
     }
 
     setLoading(true);
+    const controller = new AbortController();
+    uploadController.current = controller;
     try {
       const form = new FormData();
       // Append all selected files. Server should accept multiple images.
@@ -267,14 +304,42 @@ export default function OCRModal({ isOpen, onClose }: Props) {
       const resp = await apiClient.post(`/api/ocr`, form, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 60000,
+        signal: controller.signal,
       });
-      const data = resp.data as OCRResponse;
+      let data = resp.data as OCRResponse;
+      if (data.jobId) {
+        const jobId = data.jobId;
+        const deadline = Date.now() + OCR_POLL_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          const requestTime = deadline - Date.now();
+          if (requestTime <= 0) break;
+          const response = await apiClient.get<OCRJobResponse>(
+            `/api/ocr/status/${encodeURIComponent(jobId)}`,
+            { signal: controller.signal, timeout: Math.min(10000, requestTime) },
+          );
+          const job = response.data;
+          if (job.status === "completed") {
+            if (!job.result) throw new Error("OCR job completed without a recipe");
+            data = { parsed: job.result, text: job.ocrText };
+            break;
+          }
+          if (job.status === "failed") {
+            throw new Error(job.error || "OCR processing failed");
+          }
+          if (job.status !== "pending" && job.status !== "processing") {
+            throw new Error("Unrecognized OCR job status");
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await waitForPoll(controller.signal, Math.min(OCR_POLL_INTERVAL_MS, remaining));
+        }
+        if (!data.parsed) throw new Error("OCR is taking too long. Please upload the images again.");
+      }
+      if (controller.signal.aborted) return;
       const parsed = data?.parsed;
       if (parsed) {
         // Track uploaded image URLs
-        if (data.imageUrls && data.imageUrls.length > 0) {
-          setUploadedImages(data.imageUrls);
-        }
+        setUploadedImages(data.imageUrls ?? []);
         // Show preview so user can confirm before importing
         setSource({
           kind: "image",
@@ -296,6 +361,7 @@ export default function OCRModal({ isOpen, onClose }: Props) {
       );
       setTab("text");
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
       console.error("OCR request failed");
       const msg =
         (
@@ -309,7 +375,10 @@ export default function OCRModal({ isOpen, onClose }: Props) {
       showToast(`Upload failed: ${msg}`, "error");
       setTab("text");
     } finally {
-      setLoading(false);
+      if (uploadController.current === controller) {
+        uploadController.current = null;
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
   };
 

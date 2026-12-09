@@ -12,11 +12,11 @@ export function asyncOcrEnabled(): boolean {
 }
 
 export function asyncOcrConfig() {
-  const workerUrl = required("OCR_WORKER_URL");
-  const url = new URL(workerUrl);
-  if (url.protocol !== "https:" || url.search || url.hash) {
-    throw new Error("OCR_WORKER_URL must be an HTTPS URL without query or fragment");
+  const url = new URL(required("OCR_WORKER_URL"));
+  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+    throw new Error("OCR_WORKER_URL must be the HTTPS origin of the worker service");
   }
+  const workerUrl = url.origin;
   return {
     project: required("OCR_TASKS_PROJECT"),
     location: required("OCR_TASKS_LOCATION"),

@@ -119,7 +119,11 @@ if (require.main === module) {
   if (!audience || !serviceAccount || !process.env.OCR_TEMP_BUCKET) {
     throw new Error("OCR_WORKER_URL, OCR_TASKS_SERVICE_ACCOUNT and OCR_TEMP_BUCKET are required");
   }
-  createOcrWorkerApp(audience, serviceAccount).listen(Number(process.env.PORT || 8080), () => {
+  const url = new URL(audience);
+  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+    throw new Error("OCR_WORKER_URL must be the HTTPS origin of the worker service");
+  }
+  createOcrWorkerApp(url.origin, serviceAccount).listen(Number(process.env.PORT || 8080), () => {
     console.log("OCR task worker listening");
   });
 }

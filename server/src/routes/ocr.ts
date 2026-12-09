@@ -90,8 +90,6 @@ async function handleOcrUpload(req: any, res: any) {
       });
     }
 
-    const ocrText = req.body?.ocrText || "";
-
     if (files.length === 0) {
       return res.status(400).json({ message: "No files uploaded" });
     }

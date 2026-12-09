@@ -223,10 +223,135 @@ test.describe("Import review: original vs parsed", () => {
       mimeType: "image/png",
       buffer: PNG,
     });
+
     await page.getByRole("button", { name: "Upload & Parse" }).click();
     await expect(page.getByText(/Upload failed: Could not read image 1/)).toBeVisible();
     await expect(page.getByLabel("OCR text editor")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Confirm parsed recipe" })).toHaveCount(0);
+  });
+
+  test("queued OCR shows the result without saving temporary image URLs", async ({ page }) => {
+    let saved: { images?: unknown[] } | undefined;
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    await page.route("**/api/ocr/status/job-1", (route) =>
+      route.fulfill({ json: { status: "completed", result: parsedRecipe, ocrText: ORIGINAL_TEXT } }),
+    );
+    await page.route("**/api/recipes", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      saved = route.request().postDataJSON();
+      return route.fulfill({ json: { id: 1 } });
+    });
+    await page.goto("/sous-chef");
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect(page.getByRole("heading", { name: "Confirm parsed recipe" })).toBeVisible();
+    await page.getByRole("button", { name: "Accept & Import" }).click();
+    await expect.poll(() => saved?.images).toEqual([]);
+  });
+
+  test("queued OCR reports a failed job", async ({ page }) => {
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    await page.route("**/api/ocr/status/job-1", (route) =>
+      route.fulfill({ json: { status: "failed", error: "No text found" } }),
+    );
+    await page.goto("/sous-chef");
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect(page.getByText(/Upload failed: No text found/)).toBeVisible();
+  });
+
+  test("queued OCR reports a polling request error", async ({ page }) => {
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    await page.route("**/api/ocr/status/job-1", (route) =>
+      route.fulfill({ status: 503, json: { message: "Status unavailable" } }),
+    );
+    await page.goto("/sous-chef");
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect(page.getByText(/Upload failed: Status unavailable/)).toBeVisible();
+  });
+
+  test("queued OCR waits through pending and processing states", async ({ page }) => {
+    let polls = 0;
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    await page.route("**/api/ocr/status/job-1", (route) => {
+      polls++;
+      return route.fulfill({ json: polls === 1 ? { status: "pending" } :
+        polls === 2 ? { status: "processing" } :
+          { status: "completed", result: parsedRecipe, ocrText: ORIGINAL_TEXT } });
+    });
+    await page.goto("/sous-chef");
+    await page.clock.install();
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect.poll(() => polls).toBe(1);
+    await page.clock.fastForward(15000);
+    await expect.poll(() => polls).toBe(2);
+    await page.clock.fastForward(15000);
+    await expect(page.getByRole("heading", { name: "Confirm parsed recipe" })).toBeVisible();
+  });
+
+  test("a queued job times out with a useful message", async ({ page }) => {
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    let polls = 0;
+    await page.route("**/api/ocr/status/job-1", (route) => {
+      polls++;
+      return route.fulfill({ json: { status: "pending" } });
+    });
+    await page.goto("/sous-chef");
+    await page.clock.install();
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect.poll(() => polls).toBe(1);
+    await page.clock.fastForward(120001);
+    await expect(page.getByText(/OCR is taking too long/)).toBeVisible();
+  });
+
+  test("closing a queued upload cancels polling", async ({ page }) => {
+    await page.route("**/api/ocr", (route) =>
+      route.fulfill({ status: 202, json: { jobId: "job-1", status: "pending" } }),
+    );
+    let polls = 0;
+    await page.route("**/api/ocr/status/job-1", (route) => {
+      polls++;
+      return route.fulfill({ json: { status: "pending" } });
+    });
+    await page.goto("/sous-chef");
+    await page.clock.install();
+    await page.getByRole("button", { name: "Create Recipe" }).click();
+    await page.getByLabel("Choose one or more images").setInputFiles({
+      name: "soup.png", mimeType: "image/png", buffer: PNG,
+    });
+    await page.getByRole("button", { name: "Upload & Parse" }).click();
+    await expect.poll(() => polls).toBe(1);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await page.clock.fastForward(16000);
+    expect(polls).toBe(1);
   });
 
   test("a text parsing failure keeps the text available for editing", async ({ page }) => {
