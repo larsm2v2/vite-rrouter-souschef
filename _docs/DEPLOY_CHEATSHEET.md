@@ -5,9 +5,9 @@ Frontend: Firebase Hosting. Backend: Cloud Run service `souschef-api` (us-centra
 ## Quick start
 
 **Push to `main` to deploy both:** Cloud Build deploys the backend; the
-**Firebase Deploy Client** Actions workflow validates the client, waits for the
-matching backend commit to receive 100% of traffic with database readiness and
-the required routes, then deploys Hosting. The local script is a manual fallback:
+**Firebase Deploy Client** Actions workflow independently tests, builds, deploys
+to Firebase Hosting, and verifies the live frontend. It does not manage or wait
+for the backend. The local script is a manual fallback:
 
 ```powershell
 .\scripts\deploy-client.ps1 -DryRun   # rehearsal: checks, tests, build; does not deploy
@@ -67,8 +67,9 @@ are HttpOnly and cleared on explicit logout. Auth responses that set cookies
 are marked `private, no-store`.
 
 Deploy the backend cookie support **before** the Hosting/client update.
-The Hosting workflow waits for the exact backend commit; a timeout or failed
-readiness check prevents Hosting deployment. After the change, sign
+The two deployment systems are independent. For coordinated API changes,
+confirm the existing backend trigger succeeded before manually rerunning the
+frontend workflow if needed. After the change, sign
 in once on the Hosting origin: a cookie on the Cloud Run domain cannot be
 transferred to the Hosting domain. Verify refresh requests use the site's
 origin and include `__session`. This does not require changing Google redirect
@@ -81,7 +82,7 @@ The rest of this document is the manual reference for each step. Replace `<PROJE
 > **Remember**
 >
 > - **Server (`souschef-api`) and `clean-recipe-service` deploy automatically from Cloud Build triggers** when you push.
-> - **The Firebase client deploys automatically after the backend is ready.**
+> - **The Firebase client deploys automatically through its own Actions workflow.**
 >   Use `deploy-client.ps1` only as the manual fallback.
 
 ## What needs deploying for the current work
@@ -94,10 +95,10 @@ The rest of this document is the manual reference for each step. Replace `<PROJE
 | Database schema             | **Automatic**  | Applied when the server starts              | `recipes.is_active` and its index are created idempotently; existing recipes default to active |
 | Secrets / env vars          | No             | -                                           | No new `process.env` or `import.meta.env` names                                                                                                                    |
 
-**Order matters:** both paths check the lifecycle, planner and refresh routes.
-Actions additionally checks the serving revision's `commit-sha` matches the
-workflow commit. The trigger already supplies this label; keep it when changing
-the Cloud Build trigger. No backend deployment rights are granted to Actions.
+**Order matters for API changes:** the local fallback checks lifecycle, planner
+and refresh routes. The frontend Actions workflow stays independent of the
+existing backend trigger and YAML; it does not query backend revisions or require
+matching commit labels.
 ## 1. Before you deploy
 
 ```powershell
@@ -158,30 +159,26 @@ to `main` or manual **Run workflow** on `main`. It requires the Actions secrets
 
 Pipeline, stopping on failure:
 
-1. Install locked client dependencies with Node 24; test the deployment gate.
+1. Install locked client dependencies with Node 24.
 2. Run client unit tests, lint, production build and bundle safety checks.
 3. Run Chromium recipe lifecycle/edit/share tests locally **before** deployment.
 4. Authenticate with the existing Hosting service account and verify project access.
-5. Wait up to 30 minutes for the backend's serving revision to have the exact
-   commit SHA, Ready status and 100% traffic; require `/ready` and lifecycle,
-   planner and refresh routes. Permission errors fail immediately. A timeout
-   leaves Hosting untouched; inspect Cloud Build and rerun after fixing it.
-6. Deploy Hosting only; verify the configured Hosting site's HTML references
+5. Deploy Hosting only; verify the configured Hosting site's HTML references
    the exact built JavaScript asset and the asset is available.
-7. Run the Chromium recipe flows against Hosting; upload browser evidence even
+6. Run the Chromium recipe flows against Hosting; upload browser evidence even
    on failure. These browser tests stub APIs; real backend persistence is covered
    by server integration tests, not by these post-deploy checks.
 
 Production runs are serialized (no cancellation of an in-flight deployment).
 Pending superseded runs may be replaced by GitHub concurrency handling. A manual
 run checks out and deploys the selected `main` commit; it does not rebuild the
-backend. If a newer commit is already serving, run the workflow for that commit.
+backend or require a backend commit match.
 Post-deploy failure marks the run failed but does not roll back automatically:
 inspect Firebase Hosting release history before choosing a rollback.
 
-`scripts/wait-for-backend.mjs` uses only Cloud Run read access. The existing
-`roles/run.viewer` grant must allow reading both the service and its revisions;
-no Cloud Build Viewer role or new secret is required.
+No Google Cloud CLI setup, backend polling, Cloud Build access, or new secret is
+required. The existing Cloud Run Viewer permission remains necessary only
+because Firebase Hosting validates the configured Cloud Run rewrites.
 
 ### One-time GitHub Actions service account setup
 

@@ -16,7 +16,7 @@ jobs:
   build-and-deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -43,9 +43,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
         working-directory: client
-
-      - name: Test deployment readiness gate
-        run: node --test scripts/deployment.test.mjs
 
       - name: Run client unit tests and lint
         run: |
@@ -135,15 +132,6 @@ jobs:
             process.exitCode = 1;
           });
           NODE
-
-      - name: Set up Google Cloud CLI
-        uses: google-github-actions/setup-gcloud@v3
-
-      - name: Wait for matching backend revision and routes
-        run: node scripts/wait-for-backend.mjs
-        env:
-          FIREBASE_PROJECT: ${{ secrets.FIREBASE_PROJECT }}
-          EXPECTED_COMMIT: ${{ github.sha }}
 
       - name: Deploy to Firebase Hosting
         run: npx firebase-tools deploy --project "$FIREBASE_PROJECT" --only hosting --non-interactive
