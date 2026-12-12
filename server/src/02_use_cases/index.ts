@@ -2,6 +2,7 @@ export { GetUserProfile } from "./GetUserProfile";
 export { CreateRecipe } from "./CreateRecipe";
 export { UpdateRecipe } from "./UpdateRecipe";
 export { DeleteRecipe } from "./DeleteRecipe";
+export { SetRecipeActive } from "./SetRecipeActive";
 export { GetGroceryList } from "./GetGroceryList";
 export { LogAudit } from "./AuditLogging";
 export { CheckAuthentication } from "./CheckAuthentication";

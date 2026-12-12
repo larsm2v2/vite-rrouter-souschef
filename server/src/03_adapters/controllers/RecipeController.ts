@@ -8,6 +8,8 @@ import {
   AcceptSharedRecipe,
 } from "../../02_use_cases";
 import { injectable, inject } from "tsyringe";
+import { User } from "../../01_entities/User";
+import { SetRecipeActive } from "../../02_use_cases/SetRecipeActive";
 
 @injectable()
 export class RecipeController {
@@ -20,6 +22,7 @@ export class RecipeController {
     private getRecipeByShareToken: GetRecipeByShareToken,
     @inject(AcceptSharedRecipe)
     private acceptSharedRecipeUseCase: AcceptSharedRecipe,
+    @inject(SetRecipeActive) private setRecipeActive: SetRecipeActive,
   ) {}
 
   async create(req: Request, res: Response): Promise<void> {
@@ -48,7 +51,15 @@ export class RecipeController {
   }
   async delete(req: Request, res: Response): Promise<void> {
     const recipeId = Number(req.params.id);
-    const userId = (req as any).user?.id;
+    const userId = (req.user as User | undefined)?.id;
+    if (!userId) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    if (!Number.isInteger(recipeId) || recipeId <= 0 || recipeId > 2147483647) {
+      res.status(400).json({ error: "Invalid recipe id" });
+      return;
+    }
     const success = await this.deleteRecipe.execute(recipeId, userId);
 
     if (!success) {
@@ -56,6 +67,30 @@ export class RecipeController {
     } else {
       res.status(200).json({ message: "Recipe deleted successfully" });
     }
+  }
+
+  async setActive(req: Request, res: Response): Promise<void> {
+    const recipeId = Number(req.params.id);
+    const userId = (req.user as User | undefined)?.id;
+    if (!userId) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    if (!Number.isInteger(recipeId) || recipeId <= 0 || recipeId > 2147483647) {
+      res.status(400).json({ error: "Invalid recipe id" });
+      return;
+    }
+    const isActive: unknown = req.body?.isActive;
+    if (typeof isActive !== "boolean") {
+      res.status(400).json({ error: "isActive must be a boolean" });
+      return;
+    }
+    const success = await this.setRecipeActive.execute(recipeId, userId, isActive);
+    if (!success) {
+      res.status(404).json({ error: "Recipe not found" });
+      return;
+    }
+    res.status(200).json({ isActive });
   }
 
   async shareRecipe(req: Request, res: Response): Promise<void> {

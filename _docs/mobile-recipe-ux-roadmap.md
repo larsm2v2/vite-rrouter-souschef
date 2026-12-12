@@ -446,7 +446,7 @@ Within a phase, items without an arrow between them can be done in parallel.
 | **Full export / import from other apps**        | JSON export first. Consider importing Paprika's export format. Supports P7                                                                                                             | recipeMath                                |
 | **Personalization**                             | First verify whether stored preferences reach `Prompts.tsx` (P6, unverified)                                                                                                           | Verification                              |
 | **Step-to-ingredient linking**                  | Show only the ingredients used in the current step. Heuristic name matching, then user correction                                                                                      | Cook mode                                 |
-| **Recipe delete with soft-delete**              | No delete UI exists. Needed before undo applies to recipes                                                                                                                             | Undo (4.7)                                |
+| **Recipe delete with soft-delete**              | Implemented: reversible deactivation, Deactivated recipes view with Reactivate, and confirmed permanent deletion from either state. Existing plans and grocery items are preserved on deactivation. | Complete                                |
 
 ---
 

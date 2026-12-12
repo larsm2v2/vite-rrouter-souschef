@@ -47,6 +47,13 @@ async function createTables() {
 
     // Recipe-related tables
     await client.query(`
+      ALTER TABLE recipes
+        ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true;
+      CREATE INDEX IF NOT EXISTS idx_recipes_user_active
+        ON recipes(user_id, is_active);
+    `);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS recipe_serving_info (
         recipe_id INTEGER REFERENCES recipes(id) ON DELETE CASCADE,
         prep_time TEXT,

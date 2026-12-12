@@ -237,10 +237,23 @@ export class RecipeRepository {
     }
   }
 
-  async delete(recipeId: number, userId?: number): Promise<boolean> {
+  async delete(recipeId: number, userId: number): Promise<boolean> {
     const result = await pool.query(
       "DELETE FROM recipes WHERE id = $1 AND user_id = $2",
       [recipeId, userId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async setActive(
+    recipeId: number,
+    userId: number,
+    isActive: boolean,
+  ): Promise<boolean> {
+    const result = await pool.query(
+      `UPDATE recipes SET is_active = $3, updated_at = NOW()
+       WHERE id = $1 AND user_id = $2`,
+      [recipeId, userId, isActive],
     );
     return (result.rowCount ?? 0) > 0;
   }
@@ -254,7 +267,7 @@ export class RecipeRepository {
     ownerUserId: number,
   ): Promise<string> {
     const existing = await pool.query(
-      `SELECT user_id, share_token FROM recipes WHERE id = $1`,
+      `SELECT user_id, share_token FROM recipes WHERE id = $1 AND is_active = true`,
       [recipeId],
     );
 
@@ -317,7 +330,7 @@ export class RecipeRepository {
       FROM recipes r
       LEFT JOIN recipe_serving_info rsi ON r.id = rsi.recipe_id
       LEFT JOIN recipe_nutrition rnut ON r.id = rnut.recipe_id
-      WHERE r.share_token = $1
+      WHERE r.share_token = $1 AND r.is_active = true
       `,
       [token],
     );
@@ -340,7 +353,7 @@ export class RecipeRepository {
       await client.query("BEGIN");
 
       const sourceResult = await client.query(
-        `SELECT * FROM recipes WHERE id = $1`,
+        `SELECT * FROM recipes WHERE id = $1 AND is_active = true FOR SHARE`,
         [sourceRecipeId],
       );
       if (sourceResult.rows.length === 0) {

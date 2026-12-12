@@ -60,7 +60,9 @@ $info = @{}
 $requiredRoutes = @(
     @{ Method = "GET"; Path = "/api/planner/settings" },
     @{ Method = "GET"; Path = "/api/meal-plan" },
-    @{ Method = "POST"; Path = "/auth/refresh" }
+    @{ Method = "POST"; Path = "/auth/refresh" },
+    @{ Method = "PATCH"; Path = "/api/recipes/:id/activation" },
+    @{ Method = "DELETE"; Path = "/api/recipes/:id" }
 )
 
 function Invoke-Preflight {
@@ -92,11 +94,13 @@ function Invoke-Preflight {
 
 function Test-Backend {
     $api = $env:VITE_API_URL.TrimEnd("/")
+    $routes = (Invoke-RestMethod -Uri "$api/debug/routes" -TimeoutSec 30).routes
     $missing = @()
     foreach ($route in $requiredRoutes) {
-        # Unauthenticated: an existing protected route answers 401/403 (or 200/405); a missing one 404s.
-        $code = Get-HttpStatus "$api$($route.Path)" $route.Method
-        if ($code -eq 404 -or $code -eq 0 -or $code -ge 500) { $missing += "$($route.Method) $($route.Path) (HTTP $code)" }
+        $matched = @($routes | Where-Object {
+            $_.path -eq $route.Path -and $_.methods -contains $route.Method.ToLowerInvariant()
+        })
+        if ($matched.Count -eq 0) { $missing += "$($route.Method) $($route.Path)" }
     }
     if ($missing.Count -gt 0) {
         $msg = "The live backend at $($info.ApiHost) is missing routes this client needs:`n  " + ($missing -join "`n  ") +
@@ -104,7 +108,11 @@ function Test-Backend {
             "Wait for it, or pass -SkipServerCheck."
         if ($SkipServerCheck) { Warn $msg } else { throw $msg }
     }
-    else { Ok "live backend has the routes this client needs" }
+    else {
+        $ready = Get-HttpStatus "$api/ready"
+        if ($ready -ne 200) { throw "The live backend is not database-ready (HTTP $ready). Wait for Cloud Build to finish." }
+        Ok "live backend is ready and has the routes this client needs"
+    }
 }
 
 function Invoke-Tests {
@@ -142,7 +150,8 @@ function Invoke-Deploy {
             throw "$($_.Exception.Message)`nIf this was an authentication error, log in once with:`n  cd client; fnm exec --using 24 npx.cmd firebase-tools login"
         }
     }
-    $info.SiteUrl = "https://$($env:FIREBASE_PROJECT).web.app"
+    $hosting = (Get-Content (Join-Path $root "client\firebase.json") -Raw | ConvertFrom-Json).hosting
+    $info.SiteUrl = "https://$($hosting.site).web.app"
     if ($DryRun) { return }
 
     # Prove the live site serves the bundle we just built (not an older release).
@@ -154,7 +163,7 @@ function Invoke-Deploy {
         Start-Sleep -Seconds 5
     }
     if ($live -eq $info.Asset) { Ok "$($info.SiteUrl) serves this build ($live)" }
-    else { Warn "$($info.SiteUrl) still serves $live, expected $($info.Asset). The CDN may lag a minute; hard-refresh and check again." }
+    else { throw "$($info.SiteUrl) still serves $live, expected $($info.Asset). Check Hosting release history before retrying." }
 }
 
 try {

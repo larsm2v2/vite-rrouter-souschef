@@ -135,7 +135,8 @@ export class MealPlanRepository {
     const inserted = await pool.query(
       `INSERT INTO meal_plan (user_id, recipe_id, recipe_name, planned_date, meal_type, multiplier)
        SELECT $1, r.id, r.name, $3, $4, $5 FROM recipes r
-        WHERE r.id = $2 AND r.user_id = $1
+        WHERE r.id = $2 AND r.user_id = $1 AND r.is_active = true
+        FOR SHARE OF r
        RETURNING id`,
       [
         entry.userId,
@@ -163,8 +164,12 @@ export class MealPlanRepository {
     try {
       await client.query("BEGIN");
       const source = await client.query(
-        `SELECT recipe_id, recipe_name FROM meal_plan
-          WHERE id = $1 AND user_id = $2 AND kind = 'meal' FOR UPDATE`,
+        `SELECT mp.recipe_id, mp.recipe_name FROM meal_plan mp
+          WHERE mp.id = $1 AND mp.user_id = $2 AND mp.kind = 'meal'
+            AND (mp.recipe_id IS NULL OR EXISTS (
+              SELECT 1 FROM recipes r WHERE r.id = mp.recipe_id AND r.is_active = true FOR SHARE
+            ))
+          FOR UPDATE`,
         [sourceId, userId],
       );
       if (source.rows.length === 0) {

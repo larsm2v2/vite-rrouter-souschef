@@ -1,13 +1,13 @@
 import React from "react";
-import { useLocation, Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import type { RecipeModel } from "../../types";
 import RecipeDetails from "../Recipes/Recipe Details/RecipeDetails";
 
 const RecipeDetailPage: React.FC = () => {
-  const location = useLocation();
-  const recipeFromState =
-    (location.state as { recipe?: RecipeModel })?.recipe ?? null;
-
+  const { setRecipes, setRecipeToDisplay } = useOutletContext<{
+    setRecipes: React.Dispatch<React.SetStateAction<RecipeModel[]>>;
+    setRecipeToDisplay: React.Dispatch<React.SetStateAction<RecipeModel | null>>;
+  }>();
   return (
     <div style={{ padding: 16 }}>
       <div style={{ marginBottom: 12 }}>
@@ -17,10 +17,13 @@ const RecipeDetailPage: React.FC = () => {
       <RecipeDetails
         // Keep selection UI disabled when rendered as a dedicated page
         isSelected={false}
-        showRecipe={recipeFromState}
         onSelectedRecipesChange={() => {}}
         showAddToSelectedRecipes={false}
         canEdit={true}
+        onRecipeUnavailable={(recipeId) => {
+          setRecipes((recipes) => recipes.filter((recipe) => recipe.id !== recipeId));
+          setRecipeToDisplay((recipe) => recipe?.id === recipeId ? null : recipe);
+        }}
       />
     </div>
   );

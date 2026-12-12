@@ -27,7 +27,7 @@ export function timerRemainingMs(timer: TimerItem, now: number): number {
  * or backgrounded tab still shows the right value when it wakes up.
  */
 export function useTimers(recipeId: string | undefined) {
-  const [timers, setTimers] = useUserStorage<TimerItem[]>(
+  const [timers, setTimers, clear] = useUserStorage<TimerItem[]>(
     "timers",
     recipeId,
     [],
@@ -154,5 +154,5 @@ export function useTimers(recipeId: string | undefined) {
     [setTimers],
   );
 
-  return { timers, now, start, pause, resume, addMinute, dismiss };
+  return { timers, now, start, pause, resume, addMinute, dismiss, clear };
 }

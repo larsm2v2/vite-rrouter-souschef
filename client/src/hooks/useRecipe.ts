@@ -9,13 +9,8 @@ export default function useRecipe(id?: string, initial?: RecipeModel) {
 
 	useEffect(() => {
 		if (!id) return;
-		// If we already received initial data, don't re-fetch immediately
-		if (initial) {
-			setLoading(false);
-			return;
-		}
-
 		let cancelled = false;
+		setRecipe(initial ?? null);
 		setLoading(true);
 		setError(null);
 
@@ -29,6 +24,7 @@ export default function useRecipe(id?: string, initial?: RecipeModel) {
 			})
 			.catch((err) => {
 				if (!cancelled) {
+					setRecipe(null);
 					setError(err as Error);
 					setLoading(false);
 				}

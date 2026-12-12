@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useOutletContext } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
 import { Link } from "react-router-dom";
 import "./Recipes.css";
 import { RecipeModel } from "../../types";
 import apiClient from "../pages/Client";
+import { useToast } from "../common/Toast";
 
 interface RecipesIndexProps {
   isLoading: boolean;
@@ -25,6 +26,10 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
 	setSelectedRecipe, */
 }) => {
   const [recipes, setLocalRecipes] = React.useState<RecipeModel[]>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showInactive = searchParams.get("status") === "inactive";
+  const { showToast } = useToast();
+  const [loadError, setLoadError] = useState(false);
   const { searchQuery = "", setSearchQuery = () => {} } = useOutletContext<{
     searchQuery?: string;
     setSearchQuery?: React.Dispatch<React.SetStateAction<string>>;
@@ -39,29 +44,31 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
     "Dinner",
     "Dessert",
   ];
-  const fetchRecipes = async (
-    setRecipes: React.Dispatch<React.SetStateAction<RecipeModel[]>>,
-  ) => {
-    try {
-      const response = await apiClient.get<RecipeModel[]>(`/api/recipes`);
-      if (response.status === 200) {
-        setRecipes(response.data); // Server returns recipes directly from database
-        setRecipesInContext?.(response.data); // Also update context if provided
-      } else {
-        throw new Error("Failed to fetch recipes.");
-      }
-    } catch {
-      console.error("Error fetching recipes");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   useEffect(() => {
-    // Fetch recipes when the component mounts
-    fetchRecipes(setLocalRecipes); // Call the function here
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const controller = new AbortController();
+    setIsLoading(true);
+    setLoadError(false);
+    apiClient
+      .get<RecipeModel[]>("/api/recipes", {
+        ...(showInactive ? { params: { status: "inactive" } } : {}),
+        signal: controller.signal,
+      })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setLocalRecipes(data);
+        if (!showInactive) setRecipesInContext?.(data);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Error fetching recipes", error);
+        setLoadError(true);
+        showToast("Could not load recipes", "error");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoading(false);
+      });
+    return () => controller.abort();
+  }, [showInactive, setRecipesInContext, showToast]);
   // Filtering based on search and showSelected
   // Group recipes by meal type
   const recipesByMealType = recipes.reduce(
@@ -91,7 +98,7 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
         const searchTerm = searchQuery.toLowerCase();
         const recipeValues = Object.values(recipe);
 
-        if (showSelected) {
+        if (showSelected && !showInactive) {
           return selectedRecipeIds.includes(recipe.id);
         }
 
@@ -266,6 +273,21 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
   return (
     <div className="recipes-container">
       <div className="recipes-filter">
+        <label>
+          Recipe status
+          <select
+            value={showInactive ? "inactive" : "active"}
+            onChange={(event) => {
+              const next = new URLSearchParams(searchParams);
+              if (event.target.value === "inactive") next.set("status", "inactive");
+              else next.delete("status");
+              setSearchParams(next);
+            }}
+          >
+            <option value="active">Active recipes</option>
+            <option value="inactive">Deactivated recipes</option>
+          </select>
+        </label>
         <input
           type="text"
           placeholder="Search recipes..."
@@ -276,6 +298,7 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
           <input
             type="checkbox"
             checked={showSelected}
+            disabled={showInactive}
             onChange={() => setShowSelected(!showSelected)}
           />
           Show Selected Recipes
@@ -284,10 +307,15 @@ const RecipesIndex: React.FC<RecipesIndexProps> = ({
       <div className="recipes-box">
         {isLoading ? ( // Loading indicator
           <div>Loading...</div>
+        ) : loadError ? (
+          <p role="alert">Could not load recipes. Please reload to try again.</p>
         ) : (
           <>
             <div className="recipes-index">
-              <h2>Index</h2>
+              <h2>{showInactive ? "Deactivated recipes" : "Index"}</h2>
+              {orderedMealTypes.length === 0 && (
+                <p>{showInactive ? "No deactivated recipes." : "No matching recipes."}</p>
+              )}
               {/* Render each meal type as a separate section */}
               {orderedMealTypes.map((mealType) => (
                 <div className="mealType" key={mealType}>

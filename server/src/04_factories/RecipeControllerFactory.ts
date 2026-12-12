@@ -4,6 +4,7 @@ import { RecipeActivityLogRepository } from "../03_adapters/repositories/RecipeA
 import { CreateRecipe } from "../02_use_cases/CreateRecipe";
 import { UpdateRecipe } from "../02_use_cases/UpdateRecipe";
 import { DeleteRecipe } from "../02_use_cases/DeleteRecipe";
+import { SetRecipeActive } from "../02_use_cases/SetRecipeActive";
 import { LogRecipeActivity } from "../02_use_cases/LogRecipeActivity";
 import { GenerateShareToken } from "../02_use_cases/GenerateShareToken";
 import { GetRecipeByShareToken } from "../02_use_cases/GetRecipeByShareToken";
@@ -34,5 +35,6 @@ export function createRecipeController(): RecipeController {
     generateShareToken,
     getRecipeByShareToken,
     acceptSharedRecipe,
+    new SetRecipeActive(recipeRepository),
   );
 }

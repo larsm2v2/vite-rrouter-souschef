@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { useParams, useLocation, Link } from "react-router-dom";
+import { useParams, useLocation, useNavigate, Link } from "react-router-dom";
+import { isAxiosError } from "axios";
 import useRecipe from "../../../hooks/useRecipe";
 import { RecipeModel } from "../../../types";
 import "../Recipes.css";
@@ -22,6 +23,7 @@ import InstructionText from "../../Cook/InstructionText";
 import ServingScaler from "../../Cook/ServingScaler";
 import TimerTray from "../../Cook/TimerTray";
 import RecipeEditModal from "../../common/RecipeEditModal";
+import RecipeLifecycleDialog from "../../common/RecipeLifecycleDialog";
 import type { ParsedRecipe } from "../../common/ParsedRecipeEditor";
 
 interface RecipeDetailsProps {
@@ -32,6 +34,7 @@ interface RecipeDetailsProps {
   onFavoriteChange?: (recipeId: string, isFavorite: boolean) => void;
   canEdit?: boolean;
   onRecipeUpdate?: (recipe: RecipeModel) => void;
+  onRecipeUnavailable?: (recipeId: string) => void;
 }
 
 const RecipeDetails: React.FC<RecipeDetailsProps> = ({
@@ -42,6 +45,7 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
   onFavoriteChange,
   canEdit = false,
   onRecipeUpdate,
+  onRecipeUnavailable,
 }) => {
   const { showToast } = useToast();
   const addStaple = useAddStaple();
@@ -51,6 +55,10 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
   const [isSharing, setIsSharing] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editedRecipe, setEditedRecipe] = useState<RecipeModel | null>(null);
+  const [lifecycleAction, setLifecycleAction] = useState<"deactivate" | "delete" | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   // Router-aware: allow canonical /recipes/:id usage and support fast-path via Link state
   const params = useParams<{ id?: string }>();
@@ -61,13 +69,48 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
     recipe: fetchedRecipe,
     setRecipe: setFetchedRecipe,
     loading: fetchingRecipe,
+    error: recipeError,
   } = useRecipe(params?.id, routeStateRecipe);
 
-  const sourceRecipe = showRecipe ?? routeStateRecipe ?? fetchedRecipe ?? null;
+  const sourceRecipe = showRecipe ?? fetchedRecipe ?? routeStateRecipe ?? null;
   const activeShowRecipe =
     editedRecipe?.id === sourceRecipe?.id ? editedRecipe : sourceRecipe;
+  const inactive = activeShowRecipe?.is_active === false;
 
-  const { state: cook, patch: patchCook } = useCookState(activeShowRecipe?.id);
+  const changeLifecycle = async (action: "deactivate" | "reactivate" | "delete") => {
+    if (!activeShowRecipe || lifecycleBusy) return;
+    setLifecycleBusy(true);
+    setLifecycleError(null);
+    try {
+      const path = `/api/recipes/${encodeURIComponent(activeShowRecipe.id)}`;
+      if (action === "delete") await apiClient.delete(path);
+      else await apiClient.patch(`${path}/activation`, { isActive: action === "reactivate" });
+      if (action === "delete") {
+        clearCook();
+        timers.clear();
+      }
+      if (action !== "reactivate") onRecipeUnavailable?.(activeShowRecipe.id);
+      showToast(
+        action === "delete" ? "Recipe permanently deleted" : action === "deactivate" ? "Recipe deactivated" : "Recipe reactivated",
+        "success",
+      );
+      setLifecycleAction(null);
+      navigate(action === "deactivate" || (action === "delete" && inactive)
+        ? "/recipes?status=inactive"
+        : "/recipes", { replace: true });
+    } catch (error: unknown) {
+      console.error("Recipe lifecycle action failed", error);
+      const message =
+        (isAxiosError<{ error?: string }>(error) && error.response?.data?.error) ||
+          "Could not change recipe status. Please try again.";
+      setLifecycleError(message);
+      showToast(message, "error");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const { state: cook, patch: patchCook, clear: clearCook } = useCookState(activeShowRecipe?.id);
   const timers = useTimers(activeShowRecipe?.id);
   const ingredientGroups = useMemo(
     () => toIngredientGroups(activeShowRecipe?.ingredients),
@@ -245,6 +288,10 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
 
   // 1. Ingredients are normalized in toIngredientGroups so no line is ever dropped
 
+  if (recipeError && !showRecipe) {
+    return <p role="alert">Could not load recipe. It may have been deleted or be unavailable.</p>;
+  }
+
   if (fetchingRecipe && !activeShowRecipe) {
     return (
       <div className="recipe-content">
@@ -258,6 +305,9 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
       {(activeShowRecipe || fetchingRecipe) && ingredientGroups && (
         <div className="recipes-container">
           <h2>{capitalizeHeading(activeShowRecipe?.name || "")}</h2>
+          {inactive && (
+            <p role="status">This recipe is deactivated. Reactivate it to use it in new plans or share it.</p>
+          )}
 
           {/* Action buttons row */}
           <div className="recipe-actions-row">
@@ -313,7 +363,7 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
             <button
               className="recipe-action-btn share-btn"
               onClick={handleShareRecipe}
-              disabled={isSharing}
+              disabled={isSharing || inactive}
               title="Copy a shareable link to this recipe"
             >
               <svg
@@ -343,8 +393,29 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
               </button>
             )}
 
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  className="recipe-action-btn"
+                  disabled={lifecycleBusy}
+                  onClick={() => inactive ? void changeLifecycle("reactivate") : setLifecycleAction("deactivate")}
+                >
+                  {inactive ? "Reactivate recipe" : "Deactivate recipe"}
+                </button>
+                <button
+                  type="button"
+                  className="recipe-action-btn recipe-danger-btn"
+                  disabled={lifecycleBusy}
+                  onClick={() => setLifecycleAction("delete")}
+                >
+                  Permanently delete recipe
+                </button>
+              </>
+            )}
+
             {/* Add to Selected Recipes toggle */}
-            {showAddToSelectedRecipes && (
+            {showAddToSelectedRecipes && !inactive && (
               <button
                 className={`recipe-action-btn selected-recipe-btn ${
                   isSelected ? "active" : ""
@@ -494,6 +565,19 @@ const RecipeDetails: React.FC<RecipeDetailsProps> = ({
           recipe={activeShowRecipe}
           onClose={() => setIsEditing(false)}
           onSaved={handleRecipeUpdated}
+        />
+      )}
+      {lifecycleAction && activeShowRecipe && (
+        <RecipeLifecycleDialog
+          name={activeShowRecipe.name}
+          permanent={lifecycleAction === "delete"}
+          busy={lifecycleBusy}
+          error={lifecycleError}
+          onConfirm={() => void changeLifecycle(lifecycleAction)}
+          onClose={() => {
+            setLifecycleAction(null);
+            setLifecycleError(null);
+          }}
         />
       )}
     </div>

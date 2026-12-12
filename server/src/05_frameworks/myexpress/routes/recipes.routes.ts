@@ -31,6 +31,10 @@ router.get(
   authenticateJWT,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const status = req.query.status ?? "active";
+      if (status !== "active" && status !== "inactive") {
+        return res.status(400).json({ error: "status must be active or inactive" });
+      }
       const result = await db.query(
         `
       SELECT
@@ -56,10 +60,10 @@ router.get(
       FROM recipes r
       LEFT JOIN recipe_serving_info rsi ON r.id = rsi.recipe_id
       LEFT JOIN recipe_nutrition rnut ON r.id = rnut.recipe_id
-      WHERE r.user_id = $1
+      WHERE r.user_id = $1 AND r.is_active = $2
       ORDER BY r.created_at DESC
     `,
-        [(req.user as User).id],
+        [(req.user as User).id, status === "active"],
       );
 
       // Return snake_case format matching frontend interfaces
@@ -82,6 +86,7 @@ router.get(
           meal_type: row.meal_type || "",
           dietary_restrictions: row.dietary_restrictions || [],
           is_favorite: row.is_favorite || false,
+          is_active: row.is_active,
           cook_count: row.cook_count || 0,
           last_cooked_on: row.last_cooked_on_str || null,
           serving_info: {
@@ -167,6 +172,7 @@ router.get(
         meal_type: row.meal_type || "",
         dietary_restrictions: row.dietary_restrictions || [],
         is_favorite: row.is_favorite || false,
+        is_active: row.is_active,
         cook_count: row.cook_count || 0,
         last_cooked_on: row.last_cooked_on_str || null,
         serving_info: {
@@ -256,6 +262,22 @@ router.put(
   authenticateJWT,
   asyncHandler(async (req: Request, res: Response) => {
     await recipeController.update(req, res);
+  }),
+);
+
+router.patch(
+  "/:id/activation",
+  authenticateJWT,
+  asyncHandler(async (req: Request, res: Response) => {
+    await recipeController.setActive(req, res);
+  }),
+);
+
+router.delete(
+  "/:id",
+  authenticateJWT,
+  asyncHandler(async (req: Request, res: Response) => {
+    await recipeController.delete(req, res);
   }),
 );
 

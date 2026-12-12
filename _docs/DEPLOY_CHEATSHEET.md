@@ -4,7 +4,10 @@ Frontend: Firebase Hosting. Backend: Cloud Run service `souschef-api` (us-centra
 
 ## Quick start
 
-The **backend deploys itself**: pushing to `main` starts your Cloud Build triggers. You deploy the **client** (Firebase Hosting) with one script:
+**Push to `main` to deploy both:** Cloud Build deploys the backend; the
+**Firebase Deploy Client** Actions workflow validates the client, waits for the
+matching backend commit to receive 100% of traffic with database readiness and
+the required routes, then deploys Hosting. The local script is a manual fallback:
 
 ```powershell
 .\scripts\deploy-client.ps1 -DryRun   # rehearsal: checks, tests, build; does not deploy
@@ -42,7 +45,7 @@ Only if a trigger did not fire or failed and you cannot push again:
 
 It runs `gcloud builds submit server/cloudbuild.yaml`, verifies the live routes, prints why a build failed, and prints the rollback command. Check trigger builds with `gcloud builds list --limit 3`.
 
-Both scripts share `scripts/deploy-common.ps1`. The **GitHub Actions** "Firebase Deploy Client" workflow is a separate path and requires the repository secret `VITE_GOOGLE_CLIENT_ID` (plus Firebase credentials; see section 3). The script still uses local `VITE_API_URL` for its read-only backend preflight, not browser requests.
+Both scripts share `scripts/deploy-common.ps1`. The **GitHub Actions** "Firebase Deploy Client" workflow requires the repository secret `VITE_GOOGLE_CLIENT_ID` (plus Firebase credentials; see section 3). The script still uses local `VITE_API_URL` for its read-only backend preflight, not browser requests.
 
 `client/firebase.json` explicitly selects the Hosting site `souschef4me` so CI
 does not depend on default-site discovery or an untracked local `.firebaserc`.
@@ -64,8 +67,8 @@ are HttpOnly and cleared on explicit logout. Auth responses that set cookies
 are marked `private, no-store`.
 
 Deploy the backend cookie support **before** the Hosting/client update.
-The independent push workflows may finish in either order; if Hosting finishes
-first, rerun its workflow after Cloud Build succeeds. After the change, sign
+The Hosting workflow waits for the exact backend commit; a timeout or failed
+readiness check prevents Hosting deployment. After the change, sign
 in once on the Hosting origin: a cookie on the Cloud Run domain cannot be
 transferred to the Hosting domain. Verify refresh requests use the site's
 origin and include `__session`. This does not require changing Google redirect
@@ -78,19 +81,23 @@ The rest of this document is the manual reference for each step. Replace `<PROJE
 > **Remember**
 >
 > - **Server (`souschef-api`) and `clean-recipe-service` deploy automatically from Cloud Build triggers** when you push.
-> - **The Firebase client is deployed by `deploy-client.ps1`.** The GitHub Actions workflow (`firebase-deploy-client.yml`) also tries on pushes to `main`, independently of the Cloud Build triggers, so it can run before the backend is ready.
+> - **The Firebase client deploys automatically after the backend is ready.**
+>   Use `deploy-client.ps1` only as the manual fallback.
 
 ## What needs deploying for the current work
 
 | Part                        | Redeploy?      | How                                         | Why                                                                                                                                                                |
 | --------------------------- | -------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server` (`souschef-api`)   | **Yes, first** | Trigger on push (fallback `deploy-server.ps1`) | Meal planner API (meal plan, leftovers, cooking history, auto-favorites), staples fixes, session renewal (refresh grace window, auth rate limits), URL import fixes |
-| `client` (Firebase Hosting) | **Yes**        | `.\scripts\deploy-client.ps1`               | Meal planner page and Settings tab, edit-from-URL, staples UI, background session renewal                                                                          |
+| `server` (`souschef-api`)   | **Yes, first** | Trigger on push (fallback `deploy-server.ps1`) | Recipe deactivation/reactivation, permanent deletion, active-list and planning/sharing rules |
+| `client` (Firebase Hosting) | **Yes**        | Automatic Actions workflow (fallback `deploy-client.ps1`) | Lifecycle controls, Deactivated recipes view, confirmation and recovery |
 | `clean-recipe-service`      | No             | Trigger on push                             | No changes; its trigger may rebuild it anyway, which is harmless                                                                                                   |
-| Database schema             | **Automatic**  | Applied when the server starts              | New tables/columns (`recipe_completions`, `meal_plan` leftovers, `users` planner settings, `refresh_tokens.revoked_at`) are created idempotently on boot             |
+| Database schema             | **Automatic**  | Applied when the server starts              | `recipes.is_active` and its index are created idempotently; existing recipes default to active |
 | Secrets / env vars          | No             | -                                           | No new `process.env` or `import.meta.env` names                                                                                                                    |
 
-**Order matters:** a new client against an old server 404s on `/api/meal-plan` and `/api/planner/settings`. `deploy-client.ps1` checks for exactly that before it deploys.
+**Order matters:** both paths check the lifecycle, planner and refresh routes.
+Actions additionally checks the serving revision's `commit-sha` matches the
+workflow commit. The trigger already supplies this label; keep it when changing
+the Cloud Build trigger. No backend deployment rights are granted to Actions.
 ## 1. Before you deploy
 
 ```powershell
@@ -145,7 +152,36 @@ To redeploy by hand use `.\scripts\deploy-server.ps1` (above), or `.\scripts\dep
 
 ## 3. Deploy the client (Firebase Hosting): automatic and manual fallback
 
-The normal path is the GitHub Actions workflow `.github/workflows/firebase-deploy-client.yml`, which builds, deploys, and runs Playwright after each push to `main`. It requires the Actions secrets `FIREBASE_PROJECT`, `FIREBASE_SERVICE_ACCOUNT`, and `VITE_GOOGLE_CLIENT_ID`. This workflow is independent of Cloud Build and does not wait for the server deployment.
+The normal path is `.github/workflows/firebase-deploy-client.yml`, on each push
+to `main` or manual **Run workflow** on `main`. It requires the Actions secrets
+`FIREBASE_PROJECT`, `FIREBASE_SERVICE_ACCOUNT`, and `VITE_GOOGLE_CLIENT_ID`.
+
+Pipeline, stopping on failure:
+
+1. Install locked client dependencies with Node 24; test the deployment gate.
+2. Run client unit tests, lint, production build and bundle safety checks.
+3. Run Chromium recipe lifecycle/edit/share tests locally **before** deployment.
+4. Authenticate with the existing Hosting service account and verify project access.
+5. Wait up to 30 minutes for the backend's serving revision to have the exact
+   commit SHA, Ready status and 100% traffic; require `/ready` and lifecycle,
+   planner and refresh routes. Permission errors fail immediately. A timeout
+   leaves Hosting untouched; inspect Cloud Build and rerun after fixing it.
+6. Deploy Hosting only; verify the configured Hosting site's HTML references
+   the exact built JavaScript asset and the asset is available.
+7. Run the Chromium recipe flows against Hosting; upload browser evidence even
+   on failure. These browser tests stub APIs; real backend persistence is covered
+   by server integration tests, not by these post-deploy checks.
+
+Production runs are serialized (no cancellation of an in-flight deployment).
+Pending superseded runs may be replaced by GitHub concurrency handling. A manual
+run checks out and deploys the selected `main` commit; it does not rebuild the
+backend. If a newer commit is already serving, run the workflow for that commit.
+Post-deploy failure marks the run failed but does not roll back automatically:
+inspect Firebase Hosting release history before choosing a rollback.
+
+`scripts/wait-for-backend.mjs` uses only Cloud Run read access. The existing
+`roles/run.viewer` grant must allow reading both the service and its revisions;
+no Cloud Build Viewer role or new secret is required.
 
 ### One-time GitHub Actions service account setup
 

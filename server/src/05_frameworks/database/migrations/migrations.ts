@@ -3,6 +3,7 @@ import { migrateAddProfileFeatures } from "../../../migrations/add_profile_featu
 import { migrateAddRefreshTokens } from "../../../migrations/add_refresh_tokens";
 import { migrateAddShareTokenIndex } from "../../../migrations/add_share_token_index";
 import { migrateAddOcrJobs } from "../../../migrations/add_ocr_jobs";
+import { migrateAddRecipeActivation } from "../../../migrations/add_recipe_activation";
 
 export async function migrateRecipeTables() {
   const client = await pool.connect();
@@ -16,6 +17,7 @@ export async function migrateRecipeTables() {
     // Ensure the recipe share-token lookup index exists. This migration is idempotent.
     await migrateAddShareTokenIndex();
     await migrateAddOcrJobs();
+    await migrateAddRecipeActivation();
 
     await client.query("COMMIT");
     console.log("✅ Recipe tables created successfully");

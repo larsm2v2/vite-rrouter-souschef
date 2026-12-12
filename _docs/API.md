@@ -61,11 +61,40 @@ These are the core endpoints the server exposes; adapt paths to your routes if t
   - Request body: recipe object (the server will clean the recipe via the cleaner/microservice)
   - Response: created recipe (201)
 
-- GET /recipes/:id — Get recipe by id (public)
+- GET /api/recipes — List the authenticated owner's active recipes. Use
+  `?status=inactive` for deactivated recipes (`status` accepts only `active` or
+  `inactive`). Recipe responses include `is_active`.
 
-- PUT /recipes/:id — Update recipe (auth)
+- GET /api/recipes/:id — Get an owned recipe, including deactivated recipes (auth)
 
-- DELETE /recipes/:id — Delete recipe (auth)
+- PUT /api/recipes/:id — Update recipe (auth)
+
+- PATCH /api/recipes/:id/activation — Deactivate or reactivate an owned recipe
+  (auth). Body: `{ "isActive": false }` to deactivate or
+  `{ "isActive": true }` to reactivate. Response: `200 { "isActive": boolean }`.
+  Repeated requests are safe. Deactivation preserves recipe details, cooking
+  history, existing planned meals, and grocery items. It hides the recipe from
+  active lists, blocks new planned meals/leftovers and week-copy inclusion, and
+  disables sharing/accepting shared copies until reactivation. Owners can still
+  view, edit, cook, and add its ingredients to existing grocery lists.
+
+- DELETE /api/recipes/:id — Permanently delete an owned active or deactivated
+  recipe (auth). Response: `200 { "message": "Recipe deleted successfully" }`.
+  Irreversible: related recipe rows (including image records and cooking
+  history) cascade-delete. Existing meal-plan entries retain their name snapshot
+  with a null recipe reference; current versioned grocery lists are preserved.
+  Independent shared copies and OCR uploads are not deleted.
+
+Lifecycle operations return `401` without authentication, `404` for missing or
+other users' recipes, and `400` for invalid IDs or activation bodies.
+
+The client offers Deactivate, Reactivate, and Permanently delete on owned recipe
+detail pages. Deactivation and permanent deletion require confirmation.
+Deactivated recipes are accessible through the Recipe status filter.
+
+Deployment: apply the idempotent `add_recipe_activation` migration before
+serving the updated API (`RUN_MIGRATIONS=true`, or `npm run migrate`).
+Existing recipes default to active.
 
 - GET /profile — Get current user profile (auth)
 

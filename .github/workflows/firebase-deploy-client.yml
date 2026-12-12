@@ -3,13 +3,20 @@ name: Firebase Deploy Client
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: firebase-hosting-production
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -37,11 +44,39 @@ jobs:
         run: npm ci
         working-directory: client
 
+      - name: Test deployment readiness gate
+        run: node --test scripts/deployment.test.mjs
+
+      - name: Run client unit tests and lint
+        run: |
+          npm run test:unit
+          npm run lint
+        working-directory: client
+
       - name: Build client
         run: npm run build
         working-directory: client
         env:
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
+          VITE_DEV_BYPASS: ""
+
+      - name: Check production bundle
+        working-directory: client
+        run: |
+          if grep -E 'VITE_DEV_BYPASS|https?://[^"[:space:]]*\.run\.app' dist/assets/*.js; then
+            echo "::error::Production bundle includes a development bypass or direct Cloud Run host."
+            exit 1
+          fi
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: client
+
+      - name: Test recipe flows before deployment
+        run: npm run e2e -- --project=chromium recipe-lifecycle.spec.ts recipe-edit.spec.ts recipe-share.spec.ts --reporter=github
+        working-directory: client
+        env:
+          CI: true
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
@@ -101,11 +136,23 @@ jobs:
           });
           NODE
 
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Wait for matching backend revision and routes
+        run: node scripts/wait-for-backend.mjs
+        env:
+          FIREBASE_PROJECT: ${{ secrets.FIREBASE_PROJECT }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+
       - name: Deploy to Firebase Hosting
         run: npx firebase-tools deploy --project "$FIREBASE_PROJECT" --only hosting --non-interactive
         working-directory: client
         env:
           FIREBASE_PROJECT: ${{ secrets.FIREBASE_PROJECT }}
+
+      - name: Verify live build
+        run: node scripts/verify-client-deploy.mjs
 
       - name: Report deployment URL
         if: success()
@@ -113,12 +160,17 @@ jobs:
           echo "Deployed client for project: ${{ secrets.FIREBASE_PROJECT }}"
           echo "If you configured a custom domain, visit your hosting domain to verify the site."
 
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps
-        working-directory: client
-
       - name: Run Playwright E2E against deployed site
         env:
           PLAYWRIGHT_BASE_URL: "https://${{ secrets.FIREBASE_PROJECT }}.web.app"
-        run: npm run e2e -- --reporter=github
+        run: npm run e2e -- --project=chromium recipe-lifecycle.spec.ts recipe-edit.spec.ts recipe-share.spec.ts --reporter=github
         working-directory: client
+
+      - name: Upload browser test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firebase-client-browser-tests
+          path: |
+            client/test-results/
+            client/playwright-report/

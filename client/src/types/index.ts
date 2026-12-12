@@ -6,6 +6,7 @@ export interface RecipeModel {
   meal_type: string;
   dietary_restrictions: string[];
   is_favorite?: boolean;
+  is_active?: boolean;
   cook_count?: number;
   last_cooked_on?: string | null;
   serving_info: {

@@ -133,18 +133,23 @@ This document maps the function flow through the Clean Architecture layers with 
 ### Delete Recipe
 
 ```
-1. DELETE /recipes/:id
+1. DELETE /api/recipes/:id (authenticated owner; permanent delete)
    ↓
-2. createDeleteRecipe() (04_factories/DeleteRecipeFactory.ts)
-   → new RecipeRepository() (03_adapters/repositories/RecipeRepository.ts)
-   → new DeleteRecipe(recipeRepository) (02_use_cases/DeleteRecipe.ts)
+2. RecipeController.delete(req, res) (03_adapters/controllers/RecipeController.ts)
+   → DI-resolved DeleteRecipe (02_use_cases/DeleteRecipe.ts)
    ↓
-3. DeleteRecipe.execute(recipeId) (02_use_cases/DeleteRecipe.ts)
-   → RecipeRepository.delete(recipeId) (03_adapters/repositories/RecipeRepository.ts)
+3. DeleteRecipe.execute(recipeId, userId) (02_use_cases/DeleteRecipe.ts)
+   → RecipeRepository.delete(recipeId, userId) (03_adapters/repositories/RecipeRepository.ts)
    → pool.query() (05_frameworks/database/connection.ts)
    ↓
 4. Return success/failure status
 ```
+
+Deactivation/reactivation uses `PATCH /api/recipes/:id/activation` with
+`{ isActive: boolean }`, routed through `RecipeController.setActive` →
+`SetRecipeActive.execute` → `RecipeRepository.setActive`. This preserves the
+recipe and its related data. Active lists, new planning, and sharing exclude
+deactivated recipes.
 
 ---
 
