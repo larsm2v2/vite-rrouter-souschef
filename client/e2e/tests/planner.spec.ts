@@ -267,6 +267,62 @@ test.describe("meal planner", () => {
     );
   });
 
+  for (const width of [1345, 390]) {
+    test(`keeps full recipe names readable beside planner controls at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const names = [
+        "Roasted vegetables with lemon herb dressing and toasted chickpeas",
+        "LeftoverVegetableSoupWithAnExtraLongUnbrokenRecipeName",
+      ];
+      await installPlannerApi(page, {
+        visibleSlots: ["dinner"],
+        seed: names.map((recipeName, index) => ({
+          id: index + 1,
+          recipeId: 7,
+          recipeName,
+          plannedDate: "2026-11-16",
+          mealType: "dinner",
+          isCooked: index === 0,
+          kind: index === 0 ? "meal" : "leftover",
+          sourceEntryId: index === 0 ? null : 1,
+          multiplier: index === 0 ? 2 : 1,
+          leftoverCount: index === 0 ? 2 : 0,
+        })),
+      });
+      await openPlanner(page);
+      for (const name of names) {
+        const link = page.locator(".planned-name").getByRole("link", { name, exact: true });
+        await expect(link).toBeVisible();
+        const layout = await link.evaluate((element) => {
+          const name = element.closest(".planned-name")!;
+          const row = element.closest(".planned-row")!;
+          const card = element.closest(".planned-meal")!;
+          const nameBox = name.getBoundingClientRect();
+          const rowBox = row.getBoundingClientRect();
+          const cardBox = card.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const textFits = Array.from(range.getClientRects()).every((rect) =>
+            rect.left >= cardBox.left && rect.right <= cardBox.right &&
+            rect.top >= cardBox.top && rect.bottom <= cardBox.bottom);
+          const controlsBelow = Array.from(row.querySelectorAll("button, input"))
+            .every((control) => control.getBoundingClientRect().top >= nameBox.bottom);
+          return {
+            nameWidth: nameBox.width,
+            rowWidth: rowBox.width,
+            textFits,
+            controlsBelow,
+          };
+        });
+        expect(layout.nameWidth).toBeGreaterThanOrEqual(layout.rowWidth - 1);
+        expect(layout.textFits).toBe(true);
+        expect(layout.controlsBelow).toBe(true);
+      }
+      await expect(page.getByRole("button", { name: `Options for ${names[0]}` })).toBeEnabled();
+      await expect(page.getByRole("button", { name: `Remove leftover ${names[1]}` })).toBeEnabled();
+    });
+  }
+
   test("drag a recipe onto a slot, move it, check it off, and remove with undo", async ({
     page,
   }) => {
